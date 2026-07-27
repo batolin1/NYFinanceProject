@@ -1,9 +1,7 @@
 class Constants:
 
 
-    # API_KEY = "ZwALA2z5YgFyYPVF9YCiWHsd2tzss72GmdOQOA6NeH89Qbk2" # HIDE THIS SECRET !!!
-    # API_KEY = "kGIlPusHVstp601o9NTF2AATZCiulE7kNNrsAoQRgTIwEd3e" # HIDE THIS SECRET !!!
-    API_KEY = "mqipGKfCFMEjNjCrT24zQiuBEfBEAE0LWNvdHuIgZEGxpals" # HIDE THIS SECRET !!!
+    API_KEY = "..."
 
     DATABASE_DIRECTORY = "database/database-local.db"
     CATEGORY_TABLE_DIRECTORY = "database/category-data.csv"

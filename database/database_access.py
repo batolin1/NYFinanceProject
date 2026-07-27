@@ -17,6 +17,9 @@ class DatabaseAccess:
         self.connection.rollback ()
         self.connection.close ()
 
+    def commit (self):
+        self.connection.commit ()
+
 
     ###                               ###
     #  BEGIN OF (MULTI) INSERT QUERIES  #
@@ -283,7 +286,8 @@ class DatabaseAccess:
     ###                               ###
 
 
-    def multiSelectEventsFromDatabase (self, eventIds, includeCategoryScores=False):
+    def multiSelectEventsFromDatabase (self, eventIds, 
+        includeCategoryScores=False, includeEvidencesByCategory=False, includeEvidences=True):
         placeholder = ",".join ("?" for _ in eventIds)
         eventsByEventId = {}
         eventCategoryScoresById = {}
@@ -305,29 +309,34 @@ class DatabaseAccess:
         for resultElement in result:
             eventCategoryScoresById.setdefault (
                 resultElement [0], {}) [resultElement [1]] = resultElement [2]
-        querySelectEvidenceIdsByCategory = """
-            SELECT eventId, evidenceId, category FROM eventEvidencesByCategory 
-            WHERE eventId IN ({placeholder});""".format (placeholder=placeholder)
-        result = self.cursor.execute (querySelectEvidenceIdsByCategory, eventIds).fetchall ()
-        categoryTableEventIds = [resultElement [0] for resultElement in result]
-        evidenceIds = [resultElement [1] for resultElement in result]
-        categories = [resultElement [2] for resultElement in result]
-        evidences = self.multiSelectEvidenceFromDatabase (evidenceIds, includeCategoryScores)
-        for eventId, evidence, category in zip (categoryTableEventIds, evidences, categories):
-            eventEvidencesByCategoryById.setdefault (
-                eventId, {}).setdefault (category, []).append (evidence)
-        querySelectTopEvidenceIds = """SELECT eventId, evidenceId FROM topEvidences 
-            WHERE eventId IN ({placeholder});""".format (placeholder=placeholder)
-        result = self.cursor.execute (querySelectTopEvidenceIds, eventIds).fetchall ()
-        topEvidenceTableEventIds = [resultElement [0] for resultElement in result]
-        evidenceIds = [resultElement [1] for resultElement in result]
-        topEvidences = self.multiSelectEvidenceFromDatabase (evidenceIds, includeCategoryScores)
-        for eventId, evidence in zip (topEvidenceTableEventIds, topEvidences):
-            evidencesById.setdefault (eventId, []).append (evidence)
+        
+        if includeEvidencesByCategory:
+            querySelectEvidenceIdsByCategory = """
+                SELECT eventId, evidenceId, category FROM eventEvidencesByCategory 
+                WHERE eventId IN ({placeholder});""".format (placeholder=placeholder)
+            result = self.cursor.execute (querySelectEvidenceIdsByCategory, eventIds).fetchall ()
+            categoryTableEventIds = [resultElement [0] for resultElement in result]
+            evidenceIds = [resultElement [1] for resultElement in result]
+            categories = [resultElement [2] for resultElement in result]
+            evidences = self.multiSelectEvidenceFromDatabase (evidenceIds, includeCategoryScores)
+            for eventId, evidence, category in zip (categoryTableEventIds, evidences, categories):
+                eventEvidencesByCategoryById.setdefault (
+                    eventId, {}).setdefault (category, []).append (evidence)
+
+        if includeEvidences:
+            querySelectTopEvidenceIds = """SELECT eventId, evidenceId FROM topEvidences 
+                WHERE eventId IN ({placeholder});""".format (placeholder=placeholder)
+            result = self.cursor.execute (querySelectTopEvidenceIds, eventIds).fetchall ()
+            topEvidenceTableEventIds = [resultElement [0] for resultElement in result]
+            evidenceIds = [resultElement [1] for resultElement in result]
+            topEvidences = self.multiSelectEvidenceFromDatabase (evidenceIds, includeCategoryScores)
+            for eventId, evidence in zip (topEvidenceTableEventIds, topEvidences):
+                evidencesById.setdefault (eventId, []).append (evidence)
+
         for eventId, event in eventsByEventId.items ():
             categoryScores = eventCategoryScoresById [eventId]
-            relevantEvidences = evidencesById [eventId]
-            evidencesByCategory = eventEvidencesByCategoryById [eventId]
+            relevantEvidences = evidencesById.get (eventId, [])
+            evidencesByCategory = eventEvidencesByCategoryById.get (eventId, {})
             event.setCategoryScores (categoryScores)
             event.setEvidences (relevantEvidences)
             event.setTopEvidenceByCategory (evidencesByCategory)
@@ -336,11 +345,12 @@ class DatabaseAccess:
         return outputEvents
 
 
-    def selectEventByDate (self, date, includeCategoryScores=True):
+    def selectEventByDate (self, date, includeCategoryScores=True, includeEvidencesByCategory=True):
         query = """SELECT id FROM events WHERE date = ?;""" 
         resultElement = self.cursor.execute (query, (date,)).fetchone ()
         eventIds = [resultElement [0]]
-        events = self.multiSelectEventsFromDatabase (eventIds, includeCategoryScores)
+        events = self.multiSelectEventsFromDatabase (
+            eventIds, includeCategoryScores, includeEvidencesByCategory)
         return events [0]
         
     def selectAllSectorsFromDatabase (self, includeTimeseries=True, includeTickers=True):
@@ -350,6 +360,17 @@ class DatabaseAccess:
         sectors = self.multiSelectSectorFromDatabase (sectorIds, includeTimeseries, includeTickers)
         return sectors, sectorIds
         
+    def selectSectorFromDatabaseByName (self, sectorName):
+        query = """SELECT id FROM sectors WHERE name = ?;"""
+        resultElement = self.cursor.execute (query, (sectorName,)).fetchone ()
+        sector = self.multiSelectSectorFromDatabase ([resultElement [0]]) [0]
+        return sector
+
+    def selectDistinctEventDatesFromDatabase (self):
+        query = """SELECT DISTINCT date FROM events;"""
+        result = self.cursor.execute (query).fetchall ()
+        dates = [resultElement [0] for resultElement in result]
+        return dates
 
     def multiSelectSectorFromDatabase (
         self, sectorIds, includeTimeseries=True, includeTickers=True):
@@ -436,13 +457,62 @@ class DatabaseAccess:
         # Extract sectors. 
         sectors = [sectorBySectorId [sectorIdValue] for sectorIdValue in sectorIds]
         return sectors
-            
-    def selectAllEvidencesFromDatabase (self, includeCategoryScores=True):
-        query = """SELECT id FROM evidences;""" 
+
+    def selectDistinctEvidenceDatesFromDatabase (self):
+        query = """SELECT DISTINCT date FROM evidences;"""
         result = self.cursor.execute (query).fetchall ()
+        dates = [resultElement [0] for resultElement in result]
+        return dates
+
+    def multiSelectEventsFromDatabaseByDates (self, dates, 
+        includeCategoryScores, includeEvidencesByCategory=False, includeEvidences=True):
+        placeholder = ",".join ("?" for _ in dates)
+        query = """SELECT id FROM events WHERE date IN ({placeholder});
+            """.format (placeholder=placeholder)
+        result = self.cursor.execute (query, dates).fetchall ()
+        eventIds = [resultElement [0] for resultElement in result]
+        events = self.multiSelectEventsFromDatabase (
+            eventIds, includeCategoryScores, includeEvidencesByCategory,includeEvidences)
+        return events
+
+    def multiSelectEvidenceFromDatabaseOrderByCategory (self, dates, includeCategoryScores=False):
+        placeholder = ",".join ("?" for _ in dates)
+        query = """
+            SELECT evidences.id, evidenceCategoryScores.category FROM evidences
+            JOIN evidenceCategoryScores ON evidences.id = evidenceCategoryScores.evidenceId
+            WHERE evidences.date IN ({placeholder})
+            ORDER BY evidenceCategoryScores.score DESC;
+        """
+        result = self.cursor.execute (query, dates).fetchall ()
+        # We WILL have duplicate evidence Ids, because single evidence will fall under multiple 
+        # categories, of course. 
+        evidenceIds = [resultElement [0] for resultElement in result]
+        categories = [resultElement [1] for resultElement in result]
+        evidences = self.multiSelectEvidenceFromDatabase (evidenceIds, includeCategoryScores)
+        return evidences, categories
+        
+
+
+    def multiSelectEvidenceFromDatabaseByDates (
+        self, dates, includeCategoryScores=True, sortByScores=True):
+        placeholder = ",".join ("?" for _ in dates)
+        query = """
+            SELECT id FROM evidences 
+            WHERE date IN ({placeholder})""".format (placeholder=placeholder)
+        # If selecting by category scores, want to do a join. 
+        if includeCategoryScores and sortByScores:
+            query = """
+                SELECT evidences.id FROM evidences 
+                JOIN evidenceCategoryScores ON evidences.id = evidenceCategoryScores.evidenceId
+                WHERE evidences.date IN ({placeholder}) 
+                AND evidenceCategoryScores.category = 'Total Score'
+                ORDER BY evidenceCategoryScores.score DESC; 
+            """.format (placeholder=placeholder)
+
+        result = self.cursor.execute (query, dates).fetchall ()
         evidenceIds = [resultElement [0] for resultElement in result]
         evidences = self.multiSelectEvidenceFromDatabase (evidenceIds, includeCategoryScores)
-        return evidences
+        return evidences 
 
     def selectAllCategoriesFromDatabase (self):
         query = """ SELECT category, keyword FROM categories ORDER BY category;"""
@@ -508,19 +578,7 @@ class DatabaseAccess:
 
         return outputEvidences
 
-        
-    def selectAllEvidencesFromDatabaseSorted (self, includeCategoryScores=True):
-        # Already come sorted by 'Total Score'. 
-        query = """
-            SELECT evidences.id FROM evidences 
-            JOIN evidenceCategoryScores ON evidences.id = evidenceCategoryScores.evidenceId 
-            WHERE evidenceCategoryScores.category = 'Total Score'
-            ORDER BY evidences.date, evidenceCategoryScores.score DESC;
-        """
-        result = self.cursor.execute (query).fetchall ()
-        evidenceIds = [resultElement [0] for resultElement in result]
-        evidences = self.multiSelectEvidenceFromDatabase (evidenceIds, includeCategoryScores)
-        return evidences
+
 
 
     def multiSelectBestScoredEvidenceFromDatabaseByDateAndCategory (
@@ -621,8 +679,8 @@ class DatabaseAccess:
         return tickers, tickerIds
 
 
-    def multiSelectEventsByCategorySorted (
-        self, category, maximumNumberOfEvents, includeCategoryScores=True):
+    def multiSelectEventsByCategorySorted (self, category, maximumNumberOfEvents, 
+        includeCategoryScores=True, includeEvidencesByCategory=True):
         
         # Notice that in this case the scores come sorted by the category in question. This way we 
         # can pick the most important event for a particular category. 
@@ -635,26 +693,34 @@ class DatabaseAccess:
         queryTuple = (category, maximumNumberOfEvents)
         result = self.cursor.execute (query, queryTuple).fetchall ()
         eventIds = [resultElement [0] for resultElement in result]
-        events = self.multiSelectEventsFromDatabase (eventIds, includeCategoryScores)
+        events = self.multiSelectEventsFromDatabase (
+            eventIds, includeCategoryScores, includeEvidencesByCategory)
         return events
 
-    def selectSectorTimeseriesBySectorIdAndDate (self, sectorId, date): 
+    def selectSectorTimeseriesBySectorIdAndDate (self, sectorAndDatePairs): 
+        placeholder = ",".join ("(?,?)" for _ in sectorAndDatePairs)
+        sectorIdAndDatePairs = [
+            (pairValue[0].getId (), pairValue[1]) for pairValue in sectorAndDatePairs
+        ]
+        flatParams =  []
+        for sector, date, in sectorAndDatePairs:
+            flatParams.append (sector.getId ())
+            flatParams.append (date)
         query = """
-            SELECT id from sectorTimeseries WHERE sectorId = ? AND date = ?; 
-        """
-        queryTuple = (sectorId, date)
-        timeseriesId = self.cursor.execute (query, queryTuple).fetchone () [0]
-        query = """
-            SELECT id, date, price, logPrice, variation FROM sectorTimeseries WHERE id = ?;
-        """
-        resultElement = self.cursor.execute (query, (timeseriesId,)).fetchone ()
-        timeseriesElement = TimeseriesElement ()
-        timeseriesElement.setId (timeseriesId)
-        timeseriesElement.setDate (resultElement [1])
-        timeseriesElement.setPrice (resultElement [2])
-        timeseriesElement.setLogPrice (resultElement [3])
-        timeseriesElement.setVariation (resultElement [4])
-        return timeseriesElement
+            SELECT id, sectorId, date, price, logPrice, variation FROM sectorTimeseries 
+            WHERE (sectorId, date) IN (VALUES ({placeholder}));
+        """.format (placeholder=placeholder)
+        result = self.cursor.execute (query, flatParams).fetchall ()
+        timeseriesElementsByPair = {}
+        for resultElement in result:
+            timeseriesElement = TimeseriesElement ()
+            timeseriesElement.setId (resultElement [0])
+            timeseriesElement.setDate (resultElement [2])
+            timeseriesElement.setPrice (resultElement [3])
+            timeseriesElement.setLogPrice (resultElement [4])
+            timeseriesElement.setVariation (resultElement [5])
+            timeseriesElementsByPair [(resultElement[1], resultElement[2])] = timeseriesElement
+        return [timeseriesElementsByPair [pairValue] for pairValue in sectorIdAndDatePairs]
 
 
     ###                       ###

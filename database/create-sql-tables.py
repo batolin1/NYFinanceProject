@@ -171,22 +171,14 @@ cursor.execute (
 )
 
 cursor.execute ("CREATE INDEX IF NOT EXISTS idx_tickers_sectorId ON tickers(sectorId);")
-# cursor.execute ("CREATE INDEX IF NOT EXISTS idx_timeseries_tickerId ON timeseries(tickerId);")
-# cursor.execute ("CREATE INDEX IF NOT EXISTS idx_sectorTimeseries_sectorId ON sectorTimeseries(sectorId);")
 cursor.execute ("CREATE INDEX IF NOT EXISTS idx_evidenceCategoryScores_evidenceId ON evidenceCategoryScores(evidenceId);")
 cursor.execute ("CREATE INDEX IF NOT EXISTS idx_eventCategoryScores_eventId ON eventCategoryScores(eventId);")
 cursor.execute ("CREATE INDEX IF NOT EXISTS idx_topEvidences_eventId ON topEvidences(eventId);")
-# cursor.execute ("CREATE INDEX IF NOT EXISTS idx_topEvidences_evidenceId ON topEvidences(evidenceId);")
 cursor.execute ("CREATE INDEX IF NOT EXISTS idx_eventEvidencesByCategory_eventId ON eventEvidencesByCategory(eventId);")
-# cursor.execute ("CREATE INDEX IF NOT EXISTS idx_eventEvidencesByCategory_evidenceId ON eventEvidencesByCategory(evidenceId);")
-# cursor.execute ("CREATE INDEX IF NOT EXISTS idx_triggers_sectorId ON triggers(sectorId);")
 cursor.execute ("CREATE INDEX IF NOT EXISTS idx_evidences_date ON evidences(date);")
 cursor.execute ("CREATE INDEX IF NOT EXISTS idx_triggers_date ON triggers(date);")
-
-## POTENTIALLY ADD IN THE FUTURE:
-
-# cursor.execute ("CREATE INDEX IF NOT EXISTS idx_evidenceCategoryScores_category_score ON evidenceCategoryScores(category, score DESC);")
-# cursor.execute ("CREATE INDEX IF NOT EXISTS idx_eventCategoryScores_category_score ON eventCategoryScores(category, score DESC);")
+cursor.execute ("CREATE INDEX IF NOT EXISTS idx_evidenceCategoryScores_category_score ON evidenceCategoryScores(category, score DESC);")
+cursor.execute ("CREATE INDEX IF NOT EXISTS idx_eventCategoryScores_category_score ON eventCategoryScores(category, score DESC);")
 
 connection.commit ()
 connection.close ()

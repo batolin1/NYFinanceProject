@@ -47,28 +47,62 @@ class LoadBaseData:
 
         databaseAccess = DatabaseAccess (databaseName)
         tickers, tickerIds = databaseAccess.selectTickersAndTickerIdsFromDatabase ()
+        # Batched. 
+        batchSize = 10
+        currentBatch = 0
+        numberOfTickers = len (tickers)
+        startIndex = 0
+        while startIndex < numberOfTickers:    
+            endIndex = (currentBatch + 1) * batchSize
+            if endIndex > numberOfTickers:
+                endIndex = numberOfTickers
+            tickersSublist = tickers[startIndex:endIndex] 
+            tickerIdsSublist = tickerIds[startIndex:endIndex] 
+            yFinanceLoader = YFinanceLoader (tickersSublist, tickerIdsSublist)
+            yFinanceLoader.importData ()
+            yFinanceLoader.createTimeseries ()
+            timeseriesArray = yFinanceLoader.getOutputElements ()
+            databaseAccess.multiInsertTimeseriesIntoDatabase (timeseriesArray, tickerIdsSublist)
+            databaseAccess.commit ()
+            startIndex = endIndex
+            currentBatch += 1
 
-        yFinanceLoader = YFinanceLoader (tickers, tickerIds)
-        yFinanceLoader.importData ()
-        yFinanceLoader.createTimeseries ()
-        timeseriesArray = yFinanceLoader.getOutputElements ()
-
-        databaseAccess.multiInsertTimeseriesIntoDatabase (timeseriesArray, tickerIds)
         databaseAccess.close ()
 
     def loadSectorTimeseriesToDatabase (databaseName=Constants.DATABASE_DIRECTORY):
 
         databaseAccess = DatabaseAccess (databaseName)
-        # Notice we need the tickers and timeseries, since we will use them to calculate the 
-        # timeseries for the sector
-        sectors, sectorIds = databaseAccess.selectAllSectorsFromDatabase (
-            includeTickers=True, includeTimeseries=True)
-        timeseriesArray = []
-        for sector in sectors:
-            timeseries = TimeseriesCreator.createTimeseriesForSector (sector)
-            timeseriesArray.append (timeseries)
 
-        databaseAccess.multiInsertSectorTimeseriesIntoDatabase (timeseriesArray, sectorIds)
+        # Do once per sector.
+        sectors, sectorIds = databaseAccess.selectAllSectorsFromDatabase (
+            includeTickers=False, includeTimeseries=False)
+
+        batchSize = 5
+        numberOfSectors = len (sectors)
+        currentBatch = 0
+        startIndex = 0
+        while startIndex < numberOfSectors:
+
+            endIndex = (currentBatch + 1) * batchSize
+            if endIndex > numberOfSectors:
+                endIndex = numberOfSectors
+                
+            sectorsSublist = databaseAccess.multiSelectSectorFromDatabase (
+                sectorIds [startIndex:endIndex], includeTickers=True, includeTimeseries=True)
+            sectorIdsSublist = [sector.getId () for sector in sectorsSublist]
+        
+            timeseriesArray = []
+            for sector in sectorsSublist:
+                timeseries = TimeseriesCreator.createTimeseriesForSector (sector)
+                timeseriesArray.append (timeseries)
+
+            databaseAccess.multiInsertSectorTimeseriesIntoDatabase (
+                timeseriesArray, sectorIdsSublist)
+            databaseAccess.commit ()
+
+            currentBatch += 1
+            startIndex = endIndex
+
         databaseAccess.close ()
 
     def loadTriggersToDatabase (
@@ -78,16 +112,43 @@ class LoadBaseData:
         databaseAccess = DatabaseAccess (databaseName)
         # No need for the tickers here! Only sector data used. 
         sectors, sectorIds = databaseAccess.selectAllSectorsFromDatabase (
-            includeTickers=False, includeTimeseries=True)
+            includeTickers=False, includeTimeseries=False)
+        
+
         triggers = []
+        maximumArraySize = 1000000
 
-        # Loops over sector labels. 
-        for sector in sectors:
-            triggerFinder = TriggerFinder (sector, percentile)
-            triggerFinder.execute ()
-            triggers.extend (triggerFinder.getTriggers ())
+        # Similar batched approach here.
+        batchSize = 5
+        numberOfSectors = len (sectors)
+        currentBatch = 0
+        startIndex = 0
+        while startIndex < numberOfSectors: 
 
-        databaseAccess.multiInsertTriggerIntoDatabase (triggers)
+            endIndex = (currentBatch + 1) * batchSize
+            if endIndex > numberOfSectors:
+                endIndex = numberOfSectors
+                
+            sectorsSublist = databaseAccess.multiSelectSectorFromDatabase (
+                sectorIds [startIndex:endIndex], includeTickers=True, includeTimeseries=True)
+            sectorIdsSublist = [sector.getId () for sector in sectorsSublist]
+
+            # Loops over sector labels. 
+            for sector in sectorsSublist:
+                triggerFinder = TriggerFinder (sector, percentile)
+                triggerFinder.execute ()
+                triggers.extend (triggerFinder.getTriggers ())
+
+            if len(triggers) > maximumArraySize:
+                databaseAccess.multiInsertTriggerIntoDatabase (triggers)
+                databaseAccess.commit ()
+                triggers = []
+
+            startIndex = endIndex
+            currentBatch += 1
+
+        if len (triggers) != 0:
+            databaseAccess.multiInsertTriggerIntoDatabase (triggers)
         databaseAccess.close ()
 
     def loadEvidencesToDatabase (databaseName=Constants.DATABASE_DIRECTORY,
@@ -97,6 +158,7 @@ class LoadBaseData:
         databaseAccess = DatabaseAccess (databaseName)
         
         evidences = []
+        maximumArraySize = 1000000
 
         for year in yearRange:
             for month in monthRange:
@@ -105,222 +167,293 @@ class LoadBaseData:
                 evidencesApi.fetchArticles ()
                 evidences.extend (evidencesApi.parseArticlesToEvidences ())
 
-        databaseAccess.multiInsertEvidenceIntoDatabaseWithoutCategoryScores (evidences)
+                # Notice for insert queries we just have to worry that they don't get too big...
+                if len (evidences) > maximumArraySize:
+                    databaseAccess.multiInsertEvidenceIntoDatabaseWithoutCategoryScores (evidences)
+                    databaseAccess.commit ()
+                    evidences = []
+
+        if len(evidences) != 0:
+            databaseAccess.multiInsertEvidenceIntoDatabaseWithoutCategoryScores (evidences)
+
         databaseAccess.close ()
 
     def loadEvidenceCategoryScoresToDatabase (databaseName=Constants.DATABASE_DIRECTORY):
 
         databaseAccess = DatabaseAccess (databaseName)
-        # This method is explicitly used to score the event, so we need the categoryScores. 
-        evidencesPreProcessed = databaseAccess.selectAllEvidencesFromDatabase (
-            includeCategoryScores=True)
+        distinctDates = databaseAccess.selectDistinctEvidenceDatesFromDatabase ()
         categoryTable = databaseAccess.selectAllCategoriesFromDatabase ()
-        evidencesPostProcessed = []
-        for evidence in evidencesPreProcessed:
-            evidence = Scorer.scoreEvidence (evidence, categoryTable)
-            evidencesPostProcessed.append (evidence)
+        batchSize = 10
+        currentBatch = 0
+        startIndex = 0
+        numberOfDates = len (distinctDates)
 
-        databaseAccess.multiInsertEvidenceCategoryScoreIntoDatabase (evidencesPostProcessed)
+        while startIndex < numberOfDates: 
+            endIndex = (currentBatch + 1) * batchSize
+            if endIndex > numberOfDates:
+                endIndex = numberOfDates 
+            # Category scores don't exist yet, so we do not need to include them of course.
+            evidencesPreProcessed = databaseAccess.multiSelectEvidenceFromDatabaseByDates (
+                distinctDates[startIndex:endIndex], includeCategoryScores=False, sortByScores=False)
+            evidencesPostProcessed = []
+            for evidence in evidencesPreProcessed:
+                evidence = Scorer.scoreEvidence (evidence, categoryTable)
+                evidencesPostProcessed.append (evidence)
+
+            databaseAccess.multiInsertEvidenceCategoryScoreIntoDatabase (evidencesPostProcessed)
+            databaseAccess.commit ()
+
+            currentBatch += 1 
+            startIndex = endIndex
+
         databaseAccess.close ()
 
 
     def loadEventsToDatabase (databaseName=Constants.DATABASE_DIRECTORY):
 
         databaseAccess = DatabaseAccess (databaseName)
-        
-        # Selects (all!) evidences and separates by dates.
-        evidencesToDatesMap = {}
-        # For this one, neeeds to load categoryScores too, since they are used to calculate the 
-        # category scores for the entire event. Note that we are sorting by scores descending, 
-        # this way we guarantee that the "most important" evidences come first. 
-        evidences = databaseAccess.selectAllEvidencesFromDatabaseSorted (includeCategoryScores=True)
-        for evidence in evidences:
-            evidencesToDatesMap.setdefault (evidence.getDate (), []).append (evidence)
 
         # Select the categories.
         categoriesMap = databaseAccess.selectAllCategoriesFromDatabase ()
         categories = list (categoriesMap.keys ())
         # The 'Total Score' category is included separatedly, of course. 
         categories.append (Constants.CATEGORY_TOTAL_SCORE)
-
-        # Loops over distinct dates. One unique event constructed for each. 
-        events = []
-        for date, linkedEvidences in evidencesToDatesMap.items ():
-            # The overhead in this step is inevitable. On the other hand, we only need the evidences
-            # for the sake of their ids, so we do not need to load the *entire* table. Can skip the 
-            # category scores.
-            topEvidenceByCategory = {}
-            for category in categories:
-                # No need to re-load category scores here. 
-                topEvidenceByCategory [category] = (
-                    databaseAccess.multiSelectBestScoredEvidenceFromDatabaseByDateAndCategory (
-                        date, category, 
-                        Constants.NUMBER_OF_SCORED_EVIDENCES, includeCategoryScores=False)
-                )
-            event = EventCreator.createEvent (date, linkedEvidences, topEvidenceByCategory)
-            events.append (event)
-
-        databaseAccess.multiInsertEventIntoDatabase (events)
-        databaseAccess.close ()
         
+        # Selects all distinct dates. 
+        distinctDates = databaseAccess.selectDistinctEvidenceDatesFromDatabase ()
+
+        # Similar batching procedure as before for selecting the evidences from DB. 
+
+        batchSize = 10
+        currentBatch = 0
+        startIndex = 0
+        numberOfDates = len (distinctDates)
+
+        while startIndex < numberOfDates: 
+            endIndex = (currentBatch + 1) * batchSize
+            if endIndex > numberOfDates:
+                endIndex = numberOfDates 
+            # This time we want the category scores too. 
+            # evidencesSublist = (
+            #     databaseAccess.multiSelectEvidenceFromDatabaseByDates (
+            #     distinctDates[startIndex:endIndex], 
+            #     includeCategoryScores=True, sortByScores=True)
+            # )
+            evidencesByCategorySublist, evidenceCategories = (
+                databaseAccess.multiSelectEvidenceFromDatabaseOrderByCategory (
+                    distinctDates[startIndex:endIndex], includeCategoryScores=True)
+            )
+
+            evidencesToDatesAndCategoriesMap = {}
+
+            for evidence, category in zip (evidencesByCategorySublist, evidenceCategories):
+                evidencesToDatesAndCategoriesMap.setdefault (
+                    evidence.getDate (), {}).setdefault (category, []).append (evidence)
 
 
+            # Let's update variables already...
+            startIndex = endIndex 
+            currentBatch += 1
+
+            # Actual processing step. 
+
+            # Separate evidences by dates. 
+            evidencesToDatesMap = {}
+            for date, evidenceCategoryMap in evidencesToDatesAndCategoriesMap.items ():
+                evidencesToDatesMap [date] = evidenceCategoryMap [Constants.CATEGORY_TOTAL_SCORE]
 
 
+            # Loops over distinct dates. One unique event constructed for each. 
+            events = []
+            for date, linkedEvidences in evidencesToDatesMap.items ():
+                # The overhead in this step is inevitable I think. Notice we actually need to sort 
+                # the evidences by category score each time again for each of the categories, 
+                # unfortunately. On the other hand, we only need the evidences of the sake of their 
+                # ids, so we do not need to load the *entire* table. Can skip the category scores.
+                # THINK IF WE CAN SIMPLIFY OR POSSIBLY EVEN TOTALLY REMOVE THIS STEP SOMEHOW!!!
+                topEvidenceByCategory = {}
+                for category in categories:
+                    # No need to re-load category scores here. 
+                    topEvidenceByCategory [category] = (
+                        evidencesToDatesAndCategoriesMap [date][category]
+                        [:Constants.NUMBER_OF_SCORED_EVIDENCES])
+                event = EventCreator.createEvent (date, linkedEvidences, topEvidenceByCategory)
+                events.append (event)
+
+            # It is an object that occupies a lot of memory. Want to insert and cleanup each time. 
+            databaseAccess.multiInsertEventIntoDatabase (events)
+            databaseAccess.commit ()
+            events = []
+
+        databaseAccess.close ()
 
 
-    def estimateResponse (databaseName=Constants.DATABASE_DIRECTORY):
-
-        date = "1987-10-19 00:00:00" # EXAMPLE! 
+    def estimateResponse (date, databaseName=Constants.DATABASE_DIRECTORY):
 
         databaseAccess = DatabaseAccess (databaseName)
 
         # Tickers not used here.
         sectors, sectorIds = databaseAccess.selectAllSectorsFromDatabase (
             includeTickers=False, includeTimeseries=True)
-
         event = databaseAccess.selectEventByDate (date, includeCategoryScores=True)
-        event.setDate (date)
-        
 
+        
         mre = MarketReactionEstimator (sectors, event, daysInFuture=13000)
         mre.buildTable ()
         
 
-    def estimateEffectByCategory (databaseName=Constants.DATABASE_DIRECTORY):
-        category = 'Financial Markets'
-        maximumNumberOfEvents = 10
+    def estimateEffectByCategory (
+        category, maximumNumberOfEvents, databaseName=Constants.DATABASE_DIRECTORY):
+
         databaseAccess = DatabaseAccess (databaseName)
         # Include category scores as we display on table. 
         events = databaseAccess.multiSelectEventsByCategorySorted (
             category, maximumNumberOfEvents, includeCategoryScores=True)
         # Again tickers not used here.
         sectors, sectorIds = databaseAccess.selectAllSectorsFromDatabase (
-            includeTickers=False, includeTimeseries=True)
-        sectorNames = [sector.getName () for sector in sectors]
+            includeTickers=False, includeTimeseries=False)
+        
         dates = [event.getDate () for event in events]
-        timeseriesElementBySector = []
-        for sectorId in sectorIds: 
-            timeseriesElements = []
+        
+        sectorAndDatePairs = []
+        for sector in sectors: 
             for date in dates: 
-                timeseriesElement = databaseAccess.selectSectorTimeseriesBySectorIdAndDate (
-                    sectorId, date)
-                timeseriesElements.append (timeseriesElement)
-            timeseriesElementBySector.append (timeseriesElements)
-        ece = EffectByCategoryEstimator (category, sectorNames, events, timeseriesElementBySector)
+                sectorAndDatePairs.append ((sector, date))
+        timeseriesElements = databaseAccess.selectSectorTimeseriesBySectorIdAndDate (
+            sectorAndDatePairs)
+        timeseriesElementBySector = {}
+        for timeseriesElement, pair in zip (timeseriesElements, sectorAndDatePairs):
+            sector = pair [0]
+            timeseriesElementBySector.setdefault (sector, []).append (timeseriesElement)
+
+        ece = EffectByCategoryEstimator (category, events, timeseriesElementBySector)
         ece.buildTable ()
 
-    def estimateEffectByCategoryAndSector (databaseName=Constants.DATABASE_DIRECTORY):
-        category = 'Pandemic'
-        sectorName = 'Aggregate'
-        daysInTheFuture = [10, 30, 180, 360, 720] # Days
-        maximumNumberOfEvents = 10
-        databaseAccess = DatabaseAccess (databaseName)
-        # In this case include category scores as used to display in table. 
-        events = databaseAccess.multiSelectEventsByCategorySorted (
-            category, maximumNumberOfEvents, includeCategoryScores=True)
-        query = """SELECT id FROM sectors WHERE name = ?"""
-        resultElement = databaseAccess.executeGenericSelectQuery (query, (sectorName,))
-        sectorId = resultElement[0]
-        dates = [event.getDate () for event in events]
-        timeseriesElementByDaysInTheFuture = []
-        for dayInTheFuture in daysInTheFuture: 
-            timeseriesElements = []
-            for date in dates: 
-                lookupDate = date + timedelta (dayInTheFuture)
-                timeseriesElement = databaseAccess.selectSectorTimeseriesBySectorIdAndDate (
-                    sectorId, lookupDate)
-                timeseriesElements.append (timeseriesElement)
-            timeseriesElementBySector.append (timeseriesElements)
-        ece = EffectByCategoryEstimatorAndSector (
-            category, sectorName, daysInTheFuture, events, timeseriesElementByDaysInTheFuture)
-        ece.buildTable ()
 
         
-    def extractVectorizedScoresAsCsv (databaseName=Constants.DATABASE_DIRECTORY):
+    def extractVectorizedScoresAsCsv (
+        sectorName='Aggregate', databaseName=Constants.DATABASE_DIRECTORY):
 
-        sectorName = 'Aggregate'
 
         databaseAccess = DatabaseAccess (databaseName)
-        dates = databaseAccess.selectDatesFromEvents ()
-        eventsByDate = [databaseAccess.selectEventsFromDatabase (date) for date in dates]
-
-        sector = databaseAccess.selectSectorFromDatabase (sectorName)
+        datesAsString = databaseAccess.selectDistinctEventDatesFromDatabase ()
+        dates = [datetime.fromisoformat (d) for d in datesAsString]
+        
+        sector = databaseAccess.selectSectorFromDatabaseByName (sectorName)
         timeseries = sector.getTimeseries ()
         timeseriesMap = {}
         for timeseriesElement in timeseries:
             timeseriesMap [timeseriesElement.getDate ()] = timeseriesElement
 
-        dates = [datetime.fromisoformat (d) for d in dates]
-        timeseriesElementByDate = [timeseriesMap.get (date) for date in dates]
-        variationsByDate = []
-        for te in timeseriesElementByDate:
-            if te == None:
-                variationsByDate.append (None)
-            else:
-                variationsByDate.append (te.getVariation ())
+        categoriesMap = databaseAccess.selectAllCategoriesFromDatabase ()
+        categories = list (categoriesMap.keys ())
+        categories.append (Constants.CATEGORY_TOTAL_SCORE)
 
-        categories = list (eventsByDate [0][0].getCategoryScores ().keys ())
 
-        rows = []
-        for date, variation, events in zip (dates, variationsByDate, eventsByDate):
-            event = events [0]
-            row = {}
-            row["date"] = date
-            for category in categories:
-                row[category] = event.getCategoryScores () [category]
-            row["variation"] = variation
-            rows.append (row)
-            
-        table = pandas.DataFrame (rows)
-        table.to_csv ("vectorized_scores.csv", index=False)
-            
+        numberOfDates = len (dates)
+        batchSize = 10
+        currentBatch = 0
+        startIndex = 0
+        isFirstBatch = True
+        while startIndex < numberOfDates:
+            endIndex = (currentBatch + 1) * batchSize
+            if endIndex > numberOfDates:
+                endIndex = numberOfDates
+            datesSublist = dates [startIndex:endIndex] 
+            events = databaseAccess.multiSelectEventsFromDatabaseByDates (
+                datesSublist, includeCategoryScores=True, 
+                includeEvidencesByCategory=False, includeEvidences=False)
+
+            rows = []
+
+            for event in events:
+                date = event.getDate ()
+                timeseriesElement = timeseriesMap.get (date)
+                # We do NOT want to vecorize incomplete data !
+                if timeseriesElement == None:
+                    continue
+                row = {}
+                row["date"] = date
+                for category in categories:
+                    row[category] = event.getCategoryScores () [category]
+                row["variation"] = timeseriesElement.getVariation ()
+                rows.append (row)
+                
+            table = pandas.DataFrame (rows)
+            table.to_csv ("vectorized_scores.csv", 
+                mode="w" if isFirstBatch else "a",
+                header=isFirstBatch,
+                index=False
+            )
+            isFirstBatch = False
+            startIndex = endIndex
+            currentBatch += 1
+                
     def extractVectorizedAsCsv (databaseName=Constants.DATABASE_DIRECTORY):
 
 
         sectorName = 'Aggregate'
 
         databaseAccess = DatabaseAccess (databaseName)
-        dates = databaseAccess.selectDatesFromEvents ()
-        eventsByDate = [databaseAccess.selectEventsFromDatabase (date) for date in dates]
-
-        sector = databaseAccess.selectSectorFromDatabase (sectorName)
+        datesAsString = databaseAccess.selectDistinctEventDatesFromDatabase ()
+        dates = [datetime.fromisoformat (d) for d in datesAsString]
+        
+        sector = databaseAccess.selectSectorFromDatabaseByName (sectorName)
         timeseries = sector.getTimeseries ()
         timeseriesMap = {}
         for timeseriesElement in timeseries:
             timeseriesMap [timeseriesElement.getDate ()] = timeseriesElement
 
-        dates = [datetime.fromisoformat (d) for d in dates]
-        timeseriesElementByDate = [timeseriesMap.get (date) for date in dates]
-        variationsByDate = []
-        for te in timeseriesElementByDate:
-            if te == None:
-                variationsByDate.append (None)
-            else:
-                variationsByDate.append (te.getVariation ())
 
-        categories = list (eventsByDate [0][0].getCategoryScores ().keys ())
 
-        rows = []
+        batchSize = 10
+        numberOfDates = len (dates)
+        currentBatch = 0
+        startIndex = 0
+        isFirstBatch = True
+
+
+        synonyms = databaseAccess.selectAllSynonymsFromDatabase ()
+
         wordsDictionary = {}
-
-        synonyms = databaseAccess.selectSynonymsFromDatabase ()
 
         for key, value in synonyms.items ():
             wordsDictionary[value] = 0.0
 
-        for date, variation, events in zip (dates, variationsByDate, eventsByDate):
-            event = events [0]
-            row = {}
-            row["date"] = date
-            vectorizedArray = Vectorize.createVectorizedArray (event, wordsDictionary, synonyms)
-            for key, value in vectorizedArray.items ():
-                row[key] = value
-            row["variation"] = variation
-            rows.append (row)
+        
+        while startIndex < numberOfDates:
+
+            endIndex = (currentBatch + 1) * batchSize 
+            if endIndex > numberOfDates:
+                endIndex = numberOfDates
+
+            datesSublist = dates[startIndex:endIndex]
+            events = databaseAccess.multiSelectEventsFromDatabaseByDates (
+                datesSublist, includeCategoryScores=False, includeEvidencesByCategory=False)
+            rows = []
+            for event in events:
+                date = event.getDate ()
+                timeseriesElement = timeseriesMap.get (date)
+                if timeseriesElement == None:
+                    continue
+                row = {}
+                row ["date"] = date
+                vectorizedArray = Vectorize.createVectorizedArray (event, wordsDictionary, synonyms)
+                for key, value in vectorizedArray.items ():
+                    row[key] = value
+                row["variation"] = timeseriesElement.getVariation ()
+                rows.append (row)
             
-        table = pandas.DataFrame (rows)
-        table.to_csv ("vectorized_words.csv", index=False)
+            table = pandas.DataFrame (rows)
+            table.to_csv (
+                "vectorized_words.csv", 
+                mode="w" if isFirstBatch else "a",
+                header=isFirstBatch,
+                index=False
+            )
+            startIndex = endIndex
+            currentBatch += 1 
+            isFirstBatch = False
 
 
 LoadBaseData.loadCategoriesToDatabase ()
